@@ -18,7 +18,7 @@ services:
       - note-data:/data         # note.db + ảnh
     networks: [default, notenet]
   backup:
-    # Sao lưu định kỳ lên NAS: \\192.168.1.199\docker\backup\note
+    # Sao lưu định kỳ lên NAS: \\${NAS_IP}\docker\backup\note
     image: python:3.13-alpine
     container_name: note-backup
     restart: unless-stopped
@@ -37,8 +37,8 @@ volumes:
     driver: local
     driver_opts:
       type: nfs
-      o: "addr=192.168.1.199,rw,nfsvers=4.1,soft,timeo=150,retrans=3"
-      device: ":/volume1/docker"
+      o: "addr=${NAS_IP},rw,nfsvers=4.1,soft,timeo=150,retrans=3"
+      device: ":${NAS_SHARE}"
 networks:
   notenet:
     external: true

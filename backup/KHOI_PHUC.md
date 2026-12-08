@@ -15,7 +15,7 @@ Mỗi thư mục `YYYY-MM-DD_HHMMSS` là một bản sao lưu (giữ 3 bản, c�
 cho đến khi bản đó bị xoá theo quy tắc giữ 3 bản (vài ngày). Nếu cần xoá hẳn, xoá các thư mục bản sao lưu tương ứng trên NAS.
 
 ## Trên máy mới (Linux)
-1. Cài Docker + docker compose, mount NFS `192.168.1.199:/volume1/docker` (xem các dự án khác).
+1. Cài Docker + docker compose, mount NFS `<NAS_IP>:<NAS_SHARE>` (giá trị trong `.env` của dự án) (xem các dự án khác).
 2. Tạo mạng dùng chung: `docker network create notenet`.
 3. Từ thư mục bản sao lưu (NAS: `docker/backup/note/<bản>`): `bash restore.sh ~/Claude`
    → giải nén vào `~/Claude/note`, build, nạp volume `note_note-data`, khởi động web + backup.

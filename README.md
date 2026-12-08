@@ -8,7 +8,7 @@ Mã quản trị: nhập số trong `secrets/admin.env` (ADMIN_CODE) vào ô tì
 | Thư mục | `~/Claude/note` · compose `note` (`note-web` 127.0.0.1:8101, `note-backup`) |
 | Dữ liệu | volume `note_note-data`: `/data/note.db` (SQLite), `/data/img/` |
 | Internet | `quangyen268.duckdns.org` → bộ chia luồng `~/Claude/edge443` (passthrough) → `mapduan-public` (Caddy, đường `/note*` → `note-web:8000` qua mạng Docker `notenet`) |
-| Sao lưu | NAS `\\192.168.1.199\docker\backup\note` (3 bản, cách nhau ≥ 24h, không đổi thì bỏ qua, tránh 23:50–05:00). Khôi phục: `backup/KHOI_PHUC.md` |
+| Sao lưu | NAS `\\<NAS_IP>\docker\backup\note` (`NAS_IP` lấy từ `.env`; 3 bản, cách nhau ≥ 24h, không đổi thì bỏ qua, tránh 23:50–05:00). Khôi phục: `backup/KHOI_PHUC.md` |
 
 ## Tính năng
 - Tài khoản: tên + mật khẩu (không quy định độ khó). Team do người dùng tạo; **chủ team** đổi tên, xoá team, thêm/bớt thành viên. Thành viên xem và sửa note trong team.
