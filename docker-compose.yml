@@ -1,0 +1,44 @@
+# Note (ghi chú nhóm) — https://quangyen268.duckdns.org/note  (qua mapduan-public, xem README.md)
+name: note
+services:
+  web:
+    build: ./app
+    image: note-web:latest
+    container_name: note-web
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8101:8000"   # chỉ trong máy: thử nghiệm và uicheck
+    environment:
+      - TZ=Asia/Ho_Chi_Minh
+      - SELF_DESTRUCT_DAYS=7
+    env_file:
+      - ./secrets/admin.env     # ADMIN_CODE: mã nhập vào ô tìm kiếm để vào trang quản trị
+      - ./secrets/bot268.env    # LARK_APP_ID/LARK_APP_SECRET: cùng Lark app với bot268 (gửi note vào nhóm)
+    volumes:
+      - note-data:/data         # note.db + ảnh
+    networks: [default, notenet]
+  backup:
+    # Sao lưu định kỳ lên NAS: \\192.168.1.199\docker\backup\note
+    image: python:3.13-alpine
+    container_name: note-backup
+    restart: unless-stopped
+    command: ["python", "-u", "/project/backup/backup_docker.py"]
+    environment:
+      - TZ=Asia/Ho_Chi_Minh
+      - BACKUP_NAME=note
+      - COMPOSE_PROJECT=note
+    volumes:
+      - ./:/project:ro
+      - note-data:/data/note-data
+      - nas-docker:/nas
+volumes:
+  note-data:
+  nas-docker:
+    driver: local
+    driver_opts:
+      type: nfs
+      o: "addr=192.168.1.199,rw,nfsvers=4.1,soft,timeo=150,retrans=3"
+      device: ":/volume1/docker"
+networks:
+  notenet:
+    external: true
