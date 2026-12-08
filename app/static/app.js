@@ -96,8 +96,14 @@ function parseHash() {
   return { parts, params: new URLSearchParams(qs || '') };
 }
 
+function setNavTeam(name) {
+  const el = $('#navteam');
+  if (el) el.textContent = name ? '· ' + name : '';
+}
+
 async function render() {
   stopEditor();
+  setNavTeam('');
   const { parts, params } = parseHash();
   const [a, b] = parts;
   try {
@@ -492,6 +498,7 @@ async function viewTeam() {
           n.self_destruct ? h('span', { class: 'tag warn' }, `tự huỷ · còn ${daysText(n.days_left)}`) : null,
           n.public ? h('span', { class: 'tag' }, 'công khai') : null),
         h('span', { class: 'meta' }, `${n.creator} · tạo ${n.created_text} · sửa ${n.updated_text}`),
+        n.thumb ? h('img', { class: 'nthumb', src: n.thumb, alt: '', loading: 'lazy' }) : null,  // nằm bên trái nút ⋯
         h('button', { class: 'more', title: 'Tác vụ', onclick: (e) => noteMenu(e, n) }, '⋯'))))
     : h('p', { class: 'muted' }, q ? 'Không có note khớp tìm kiếm.' : 'Chưa có note nào.');
 
@@ -499,7 +506,14 @@ async function viewTeam() {
     h('a', { class: 'back', href: '#/' }, '← Tất cả team'),
     h('div', { class: 'team-head' }, teamIcon(t.icon, 'ti lg'), nameIn, iconBtn, inviteBtn, delTeam),
     reqBox,
-    h('div', { class: 'card' }, h('h3', {}, 'Thành viên'), h('div', { class: 'chips' }, chips), addForm),
+    h('div', { class: 'card' },
+      h('h3', { class: 'mem-toggle', title: 'Bấm để xem/ẩn tên thành viên', onclick: (e) => {
+        const box = e.currentTarget.nextElementSibling;
+        box.hidden = !box.hidden;
+        e.currentTarget.classList.toggle('open', !box.hidden);
+      } }, `Thành viên (${t.members.length})`),
+      h('div', { class: 'chips', hidden: true }, chips),  // ẩn mặc định, bấm tiêu đề để hiện
+      addForm),
     createForm,
     h('div', { class: 'toolbar' }, h('div', { class: 'tb-l' }, h('div', { class: 'seg' }, segBtn('created', 'Ngày tạo'), segBtn('name', 'Tên note')), byIn), search),
     list));
@@ -525,8 +539,10 @@ async function viewAdmin() {
     return setView(h('section', { class: 'page-wrap' }, h('h1', {}, 'Quản trị'),
       h('p', { class: 'muted' }, 'Chưa mở trang quản trị. Nhập mã quản trị vào ô tìm kiếm trên cùng.')));
   }
-  const row = (t) => h('div', { class: 'tr' },
-    h('span', {}, t.name), h('span', {}, t.owner), h('span', {}, t.members), h('span', {}, t.notes), h('span', {}, t.created_text),
+  ADMIN_TEAMS = d.teams;
+  const row = (t) => h('div', { class: 'tr', oncontextmenu: (e) => adminTeamMenu(e, t), title: 'Chuột phải để đổi tên, gộp, thêm ID chat Lark' },
+    h('span', {}, t.name, t.lark_chat ? h('small', { class: 'muted' }, ' · Lark ' + t.lark_chat) : null),
+    h('span', {}, t.owner), h('span', {}, t.members), h('span', {}, t.notes), h('span', {}, t.created_text),
     h('span', {}, h('button', { class: 'linkbtn danger', onclick: () => adminDelete(t) }, 'Xoá')));
   setView(h('section', { class: 'page-wrap' },
     h('h1', {}, 'Quản trị · Team'),
@@ -535,6 +551,54 @@ async function viewAdmin() {
       h('div', { class: 'tr th' }, h('span', {}, 'Team'), h('span', {}, 'Chủ'), h('span', {}, 'Thành viên'), h('span', {}, 'Note'), h('span', {}, 'Tạo'), h('span', {}, '')),
       d.teams.map(row))));
   adminExtras();
+}
+
+let ADMIN_TEAMS = [];
+
+// menu chuột phải trên team ở trang quản trị
+function adminTeamMenu(ev, t) {
+  ev.preventDefault();
+  ev.stopPropagation();
+  showMenu(ev.clientX, ev.clientY, [
+    { label: 'Đổi tên team', fn: () => adminRename(t) },
+    { label: 'Gộp team này vào team khác…', fn: () => adminMerge(t) },
+    { label: 'Thêm ID chat Lark', fn: () => adminLark(t) },
+    '-',
+    { label: 'Xoá team', fn: () => adminDelete(t) },
+  ]);
+}
+
+async function adminRename(t) {
+  const name = prompt('Tên mới của team:', t.name);
+  if (!name || !name.trim()) return;
+  try { await api(`/admin/teams/${t.id}`, { method: 'PATCH', body: { name: name.trim() } }); toast('Đã đổi tên team'); viewAdmin(); }
+  catch (ex) { toast(ex.message, true); }
+}
+
+async function adminLark(t) {
+  const v = prompt('ID chat Lark của team (dạng oc_…). Để trống để bỏ:', t.lark_chat || '');
+  if (v === null) return;
+  try { await api(`/admin/teams/${t.id}`, { method: 'PATCH', body: { lark_chat: v.trim() } }); toast(v.trim() ? 'Đã thêm ID chat Lark' : 'Đã bỏ ID chat Lark'); viewAdmin(); }
+  catch (ex) { toast(ex.message, true); }
+}
+
+function adminMerge(t) {
+  const others = ADMIN_TEAMS.filter((x) => x.id !== t.id);
+  if (!others.length) { toast('Không có team khác để gộp vào', true); return; }
+  const sel = h('select', {}, others.map((x) => h('option', { value: String(x.id) }, `${x.name} (chủ: ${x.owner})`)));
+  bindPicker(sel);
+  const btn = h('button', { class: 'btn primary', type: 'button', onclick: async () => {
+    const to = others.find((x) => String(x.id) === sel.value);
+    if (!to) return;
+    if (!confirm(`Gộp team “${t.name}” vào “${to.name}”?\nNote và thành viên của “${t.name}” chuyển sang “${to.name}”, team “${t.name}” bị xoá.`)) return;
+    try {
+      await api(`/admin/teams/${t.id}/merge`, { method: 'POST', body: { into: to.id } });
+      closeModal(); toast('Đã gộp team'); viewAdmin();
+    } catch (ex) { toast(ex.message, true); }
+  } }, 'Gộp');
+  openModal('Gộp team', h('div', { class: 'gs' },
+    h('p', { class: 'muted' }, `Chọn team đích cho “${t.name}”. Team “${t.name}” sẽ bị xoá sau khi gộp.`),
+    sel, h('div', { class: 'row' }, btn)));
 }
 
 async function adminDelete(t) {
@@ -556,6 +620,7 @@ async function openShared(token) {
 async function viewNote({ id, token }) {
   const d = token ? await api(`/share/${token}`) : await api(`/notes/${id}`);
   if (d.me && d.me.guest) { ME = d.me; renderTop(); }  // khách: không phải thành viên của team này
+  if (!token) setNavTeam(d.team_name || '');  // hiện tên team bên phải logo Note
   const ro = !!d.note.read_only;
   S = {
     id: d.note.id, token: token || null, note: d.note, ro,
@@ -566,7 +631,7 @@ async function viewNote({ id, token }) {
   };
   for (const o of d.objects) if (!o.deleted) S.objs.set(o.id, o);
   S.guestName = d.guest_name || null;
-  if (!ro) { ensureAuthor(); S.fill = tint(colorOf(ME.id), 0.65); }
+  if (!ro) { ensureAuthor(); S.fill = tint(colorOf(ME.id), 0.65); if (!d.note.thumb) scheduleThumb(); }
 
   const title = h('input', { class: 'note-title', value: S.note.title, maxlength: '200', disabled: ro });
   title.addEventListener('change', () => patchNote({ title: title.value }));
@@ -582,6 +647,7 @@ async function viewNote({ id, token }) {
     h('div', { id: 'legend', class: 'legend' }),
     h('button', { class: 'btn ghost cmt-btn', onclick: openComments }, 'Bình luận'),
     ro ? null : h('button', { class: 'btn ghost log-btn', onclick: openLog }, 'Nhật ký'),
+    (ro || ME.guest) ? null : h('button', { class: 'btn ghost', onclick: () => openLarkDialog(S.note.id) }, 'Gửi vào nhóm'),
     (ro || ME.guest) ? null : h('button', { class: 'btn ghost', onclick: openSettings }, 'Cài đặt'));
 
   const alignBtn = (m, label, ttl) => h('button', { class: 'tool al', dataset: { align: m }, title: ttl, onclick: () => align(m) }, label);
@@ -617,7 +683,12 @@ async function viewNote({ id, token }) {
       onchange: (e) => setFs(e.target.value), onkeydown: (e) => { if (e.key === 'Enter') e.target.blur(); } }),
     h('button', { class: 'tool', title: 'To chữ', onclick: () => changeFs(2) }, 'A+'),
     h('input', { class: 'fillc', id: 'fillc', type: 'color', title: 'Màu bên trong hình chữ nhật/tròn đặc', value: S.fill,
-      onchange: (e) => setFill(e.target.value) }),
+      oninput: (e) => { if (!selTxt()) setFill(e.target.value, true); },   // đổi ngay khi kéo trong bảng màu
+      onchange: (e) => { if (!applyTextColor(e.target.value)) setFill(e.target.value); } }),  // đóng bảng màu: ghi một bước hoàn tác
+    h('div', { class: 'swatches', title: 'Màu cơ bản' }, FILL_PALETTE.map((hex) => h('button', {
+      class: 'sw', type: 'button', title: hex, style: { background: hex },
+      onmousedown: (e) => e.preventDefault(),  // giữ vùng chữ đang chọn khi bấm màu
+      onclick: () => { if (applyTextColor(hex)) return; setFill(hex); const fc = $('#fillc'); if (fc) fc.value = hex; } }))),
     h('span', { class: 'sep' }),
     h('button', { class: 'tool', title: 'Hoàn tác (Ctrl+Z)', onclick: undo }, '↶'),
     h('button', { class: 'tool', title: 'Làm lại (Ctrl+Y)', onclick: redo }, '↷'),
@@ -663,6 +734,8 @@ function metaText() {
 
 function stopEditor() {
   if (!S) return;
+  if (S.thumbT) clearTimeout(S.thumbT);
+  if (S.thumbDirty) uploadThumb(S);  // rời note khi còn thay đổi chưa cập nhật ảnh thu nhỏ
   if (S.pollT) clearInterval(S.pollT);
   if (S.cmtT) clearInterval(S.cmtT);
   if (S.flushT) clearTimeout(S.flushT);
@@ -676,7 +749,13 @@ function renderPlist() {
   const el = $('#plist');
   if (!el || !S) return;
   el.replaceChildren(...S.note.pages.map((p, i) => h('button', { class: 'pl-item', dataset: { pid: p.id },
-    onclick: () => { const pg = pgInOf(p.id); if (pg) pg.closest('.pg').scrollIntoView({ behavior: 'smooth', block: 'start' }); } }, `Trang ${i + 1}`)));
+    onclick: () => {  // cuộn để mép trên trang nằm ngang hàng với danh sách trang (dưới thanh công cụ)
+      const pg = pgInOf(p.id);
+      if (!pg) return;
+      const list = $('#plist');  // danh sách trang cố định trên màn hình: lấy mép trên của nó làm mốc
+      const off = list ? list.getBoundingClientRect().top : 110;
+      window.scrollTo({ top: pg.closest('.pg').getBoundingClientRect().top + scrollY - off, behavior: 'smooth' });
+    } }, `Trang ${i + 1}`)));
   markPlist();
 }
 
@@ -755,7 +834,8 @@ function pageEl(p, i) {
   }
   const foot = h('div', { class: 'pg-foot' }, h('span', {}, `Trang ${i + 1}`),
     !S.ro && S.note.pages.length > 1 ? h('button', { class: 'linkbtn danger', onclick: () => delPage(p.id) }, 'Xoá trang') : null);
-  const sec = h('section', { class: 'pg' }, inner, foot);
+  const sendPg = (!S.ro && !ME.guest) ? h('button', { class: 'pg-send', type: 'button', title: 'Gửi ảnh trang này vào nhóm Lark (không kèm link)', onclick: () => openLarkDialog(S.note.id, p.id, i + 1) }, 'Gửi nhóm') : null;
+  const sec = h('section', { class: 'pg' }, inner, foot, sendPg);
   fillPage(inner);
   return sec;
 }
@@ -802,6 +882,58 @@ function geom(el, x, y, w, hh) {
   if (hh !== undefined) el.style.height = `calc(${hh} * 0.1cqw)`;
 }
 
+// vẽ chữ; cols = [[đầu, cuối, màu]] tô màu từng đoạn
+function renderTxt(el, t, cols) {
+  el.textContent = '';
+  const runs = Array.isArray(cols) ? cols.slice().sort((a, b) => a[0] - b[0]) : [];
+  if (!runs.length) { el.textContent = t; return; }
+  let pos = 0;
+  for (const [a, b, c] of runs) {
+    const st = Math.max(a, pos), en = Math.min(b, t.length);
+    if (st >= en) continue;
+    if (st > pos) el.append(t.slice(pos, st));
+    el.append(h('span', { style: { color: c } }, t.slice(st, en)));
+    pos = en;
+  }
+  if (pos < t.length) el.append(t.slice(pos));
+}
+
+// đọc lại chữ và màu từng đoạn từ ô đang soạn (span có style color do execCommand tạo ra)
+function readRuns(el) {
+  let text = '';
+  const cols = [];
+  const toHex = (c) => {
+    const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(c);
+    if (m) return '#' + [m[1], m[2], m[3]].map((v) => (+v).toString(16).padStart(2, '0')).join('');
+    return /^#[0-9a-f]{6}$/i.test(c) ? c : null;
+  };
+  const colorAt = (node) => {
+    for (let n = node.parentNode; n && n !== el; n = n.parentNode) {
+      if (n.nodeType === 1 && n.style && n.style.color) return toHex(n.style.color);
+    }
+    return null;
+  };
+  const walk = (node) => {
+    for (const c of node.childNodes) {
+      if (c.nodeType === 3) {
+        const col = colorAt(c);
+        const start = text.length;
+        text += c.nodeValue;
+        if (col) cols.push([start, text.length, col]);
+      } else if (c.nodeType === 1) {
+        if (c.tagName === 'BR') text += '\n';
+        else {
+          const block = c.tagName === 'DIV' || c.tagName === 'P';
+          if (block && text && !text.endsWith('\n')) text += '\n';
+          walk(c);
+        }
+      }
+    }
+  };
+  walk(el);
+  return { text, cols };
+}
+
 function makeEl(o) {
   const d = o.data, col = colorOf(o.author);
   const el = h('div', { class: 'ob k-' + o.kind, dataset: { id: o.id, z: d.z || 0 } });
@@ -836,7 +968,7 @@ function makeEl(o) {
     el.style.color = col;
     el.style.fontSize = `calc(${d.fs || 18} * 0.1cqw)`;
     geom(el, d.x, d.y, d.w || 320, undefined);
-    el.textContent = d.text || '';
+    renderTxt(el, d.text || '', d.cols);
   } else if (o.kind === 'hl') {
     el.classList.add('hl');
     el.style.background = `color-mix(in srgb, ${col} 28%, transparent)`;
@@ -909,6 +1041,7 @@ function updateToolUI() {
 // ---------- lịch sử thao tác (hoàn tác) và đồng bộ ----------
 function commit(changes) {
   applyChanges(changes, 'after');
+  scheduleThumb();
   S.undo.push(changes);
   if (S.undo.length > 100) S.undo.shift();
   S.redo = [];
@@ -1270,7 +1403,10 @@ function finishEdit(el) {
   const id = el.dataset.id;
   if (!S || S.editing !== id) return;
   el.classList.remove('hold');
-  const text = el.innerText.trim();
+  const read = readRuns(el);
+  const lead = read.text.length - read.text.trimStart().length;
+  const text = read.text.trim();
+  const cols = read.cols.map(([a, b, c]) => [Math.max(0, a - lead), Math.min(text.length, b - lead), c]).filter(([a, b]) => b > a);
   el.contentEditable = 'false';
   el.classList.remove('editing');
   S.editing = null;
@@ -1283,9 +1419,10 @@ function finishEdit(el) {
     else { S.objs.delete(id); el.remove(); }
     return;
   }
-  if (orig && orig.data.text === text && orig.data.fs === o.data.fs) return paintObj(id);
+  if (orig && orig.data.text === text && orig.data.fs === o.data.fs && JSON.stringify(orig.data.cols || []) === JSON.stringify(cols)) return paintObj(id);
   const after = clone(o);
   after.data.text = text;
+  if (cols.length) after.data.cols = cols; else delete after.data.cols;
   commit([{ id, before: orig, after }]);
   paintObj(id);
 }
@@ -1322,15 +1459,82 @@ function changeFs(delta) {
 }
 
 // màu bên trong hình đặc: đổi trên hình đang chọn, hoặc đặt mặc định cho hình sắp vẽ
-function setFill(hex) {
+// ảnh thu nhỏ = trang cuối tại lần sửa cuối; cập nhật sau 4 giây không sửa nữa
+function scheduleThumb() {
+  if (!S || S.ro) return;
+  S.thumbDirty = true;
+  clearTimeout(S.thumbT);
+  S.thumbT = setTimeout(() => uploadThumb(S), 4000);
+}
+
+async function uploadThumb(st) {
+  if (!st || !st.thumbDirty || !st.note.pages.length) return;
+  st.thumbDirty = false;
+  try {
+    const last = st.note.pages[st.note.pages.length - 1];
+    const nd = { note: st.note, objects: [...st.objs.values()], authors: st.authors };
+    const img = await loadImg(await renderPageDataUrl(nd, last.id));
+    if (!img) return;
+    const W = 320, H = Math.round(W * 707 / 1000);
+    const cv = document.createElement('canvas');
+    cv.width = W; cv.height = H;
+    const g = cv.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
+    g.drawImage(img, 0, 0, W, H);
+    await api(`/notes/${st.id}/thumb`, { method: 'PUT', body: { image: cv.toDataURL('image/jpeg', 0.82) } });
+  } catch (ex) { /* lần sau sẽ thử lại */ }
+}
+
+// đổi màu chữ: đang soạn thì tô đoạn đang chọn (giữ nguyên vùng chọn); chưa soạn thì tô cả khối chữ
+function selTxt() {
+  const o = S && S.sel ? S.objs.get(S.sel) : null;
+  return o && o.kind === 'txt' ? o : null;
+}
+
+function applyTextColor(hex) {
+  const o = S && !S.ro ? selTxt() : null;
+  if (!o) return false;
+  if (S.editing === o.id) {
+    const el = elOf(o.id);
+    const sel = window.getSelection();
+    if (!el || !sel.rangeCount || sel.isCollapsed || !el.contains(sel.anchorNode)) {
+      toast('Chọn chữ cần đổi màu trước', true);
+      return true;
+    }
+    document.execCommand('styleWithCSS', false, true);
+    document.execCommand('foreColor', false, hex);
+    return true;
+  }
+  const before = clone(o);
+  const after = clone(o);
+  after.data.cols = [[0, (o.data.text || '').length, hex]];
+  commit([{ id: o.id, before, after }]);
+  paintObj(o.id);
+  return true;
+}
+
+// bảng màu cơ bản cho hình đặc
+const FILL_PALETTE = ['#ffffff', '#000000', '#868e96', '#e03131', '#f76707', '#fab005',
+  '#40c057', '#2f9e44', '#15aabf', '#1971c2', '#7048e8', '#c2255c'];
+
+// live: đang kéo trong bảng màu -> đổi ngay trên màn hình, chưa ghi hoàn tác; không live: ghi một bước hoàn tác
+function setFill(hex, live) {
   if (!S || S.ro) return;
   const o = S.sel ? S.objs.get(S.sel) : null;
   if (o && (o.kind === 'frect' || o.kind === 'fcirc')) {
-    const before = clone(o);
-    const after = clone(o);
-    after.data.fill = hex;
-    commit([{ id: o.id, before, after }]);
-    paintObj(o.id);
+    if (live) {
+      if (!S.fillSnap || S.fillSnap.id !== o.id) S.fillSnap = clone(o);
+      o.data.fill = hex;
+      paintObj(o.id);
+      syncThumb();
+    } else {
+      const before = S.fillSnap && S.fillSnap.id === o.id ? S.fillSnap : clone(o);
+      S.fillSnap = null;
+      const after = clone(o);
+      after.data.fill = hex;
+      commit([{ id: o.id, before, after }]);
+      paintObj(o.id);
+    }
   } else {
     S.fill = hex;
   }
@@ -1894,6 +2098,14 @@ async function renderPageDataUrl(nd, pid) {
     } else if (o.kind === 'hl') {
       g.globalAlpha = 0.28; g.fillRect(d.x * k, d.y * k, d.w * k, d.h * k); g.globalAlpha = 1;
       g.lineWidth = 2; g.strokeRect(d.x * k, d.y * k, d.w * k, d.h * k);
+    } else if (o.kind === 'frect') {
+      g.fillStyle = d.fill || '#ffffff'; g.fillRect(d.x * k, d.y * k, d.w * k, d.h * k);
+      g.lineWidth = 3; g.strokeStyle = col; g.strokeRect(d.x * k, d.y * k, d.w * k, d.h * k);
+    } else if (o.kind === 'fcirc') {
+      g.beginPath();
+      g.ellipse((d.x + d.w / 2) * k, (d.y + d.h / 2) * k, (d.w / 2) * k, (d.h / 2) * k, 0, 0, Math.PI * 2);
+      g.fillStyle = d.fill || '#ffffff'; g.fill();
+      g.lineWidth = 3; g.strokeStyle = col; g.stroke();
     } else if (o.kind === 'rect') {
       g.lineWidth = 3; g.strokeRect(d.x * k, d.y * k, d.w * k, d.h * k);
     } else if (o.kind === 'sec') {
@@ -1921,51 +2133,73 @@ async function renderPageDataUrl(nd, pid) {
       g.textBaseline = 'top';
       const maxW = (d.w || 320) * k;
       let y = d.y * k;
+      // màu từng đoạn (d.cols): theo vị trí ký tự trong chuỗi gốc
+      const runs = Array.isArray(d.cols) ? d.cols : [];
+      const colAt = (i) => { const r = runs.find(([a, b]) => i >= a && i < b); return r ? r[2] : col; };
+      let paraBase = 0;
       for (const para of String(d.text || '').split('\n')) {
-        let line = '';
         const lines = [];
+        let line = '', lineBeg = 0, cur = 0;
         for (const wd of para.split(' ')) {
           const t = line ? line + ' ' + wd : wd;
-          if (g.measureText(t).width > maxW && line) { lines.push(line); line = wd; } else line = t;
+          if (g.measureText(t).width > maxW && line) { lines.push({ s: lineBeg, t: line }); line = wd; lineBeg = cur; }
+          else { if (!line) lineBeg = cur; line = t; }
+          cur += wd.length + 1;
         }
-        lines.push(line);
+        lines.push({ s: lineBeg, t: line });
         for (const ln of lines) {
-          g.lineWidth = Math.max(3, fs * 0.14); g.strokeStyle = '#fff'; g.strokeText(ln, d.x * k, y);
-          g.fillStyle = col; g.fillText(ln, d.x * k, y);
+          g.lineWidth = Math.max(3, fs * 0.14); g.strokeStyle = '#fff'; g.strokeText(ln.t, d.x * k, y);
+          let x = d.x * k, i = 0;
+          while (i < ln.t.length) {
+            const c = colAt(paraBase + ln.s + i);
+            let j = i + 1;
+            while (j < ln.t.length && colAt(paraBase + ln.s + j) === c) j++;
+            const piece = ln.t.slice(i, j);
+            g.fillStyle = c; g.fillText(piece, x, y);
+            x += g.measureText(piece).width;
+            i = j;
+          }
           y += fs * 1.25;
         }
+        paraBase += para.length + 1;
       }
     }
   }
   return cv.toDataURL('image/png');
 }
 
-async function openLarkDialog(noteId) {
+async function openLarkDialog(noteId, onlyPid, pageNo) {
   let g, nd;
+  const editing = S && S.id === noteId && !S.token;
   try {
-    [g, nd] = await Promise.all([api('/lark-groups'), api(`/notes/${noteId}`)]);
+    g = await api('/lark-groups');
+    // đang mở note: dùng trạng thái hiện tại trên màn hình (kể cả nét vừa vẽ chưa lưu xong)
+    nd = editing
+      ? { note: S.note, objects: [...S.objs.values()], authors: S.authors }
+      : await api(`/notes/${noteId}`);
   } catch (ex) { return toast(ex.message, true); }
   if (!g.groups.length) return toast('Chưa có nhóm Lark nào. Quản trị viên thêm mã nhóm ở trang quản trị.', true);
+  const pids = onlyPid ? [onlyPid] : nd.note.pages.map((p) => p.id);
   let chosen = g.groups[0].chat_id;
   const text = h('textarea', { rows: '3', class: 'ta' });
-  text.value = `Note: ${nd.note.title}\n${location.origin}${B}/#/note/${noteId}`;
+  if (!onlyPid) text.value = `Note: ${nd.note.title}\n${location.origin}${B}/#/note/${noteId}`;
   const status = h('p', { class: 'muted' });
   const grpBtns = g.groups.map((x, i) => {
     const b = h('button', { class: 'grp' + (i === 0 ? ' on' : '') }, x.name);
     b.onclick = () => { chosen = x.chat_id; grpBtns.forEach((o) => o.classList.remove('on')); b.classList.add('on'); };
     return b;
   });
-  const sendBtn = h('button', { class: 'btn primary' }, `Gửi ${nd.note.pages.length} trang`);
+  const sendBtn = h('button', { class: 'btn primary' }, onlyPid ? `Gửi ảnh trang ${pageNo}` : `Gửi ${pids.length} trang`);
   sendBtn.onclick = async () => {
     sendBtn.disabled = true;
     try {
       const imgs = [];
-      for (const p of nd.note.pages) {
-        imgs.push(await renderPageDataUrl(nd, p.id));
-        status.textContent = `Đang vẽ trang ${imgs.length}/${nd.note.pages.length}…`;
+      for (const pid of pids) {
+        imgs.push(await renderPageDataUrl(nd, pid));
+        status.textContent = `Đang vẽ trang ${imgs.length}/${pids.length}…`;
       }
       status.textContent = 'Đang gửi lên Lark…';
-      await api(`/notes/${noteId}/lark`, { method: 'POST', body: { chat_id: chosen, text: text.value, images: imgs } });
+      await api(`/notes/${noteId}/lark`, { method: 'POST', body: { chat_id: chosen, text: onlyPid ? '' : text.value, images: imgs } });
       closeModal();
       toast('Đã gửi lên Lark');
     } catch (ex) {
@@ -1973,9 +2207,12 @@ async function openLarkDialog(noteId) {
       toast(ex.message, true);
     } finally { sendBtn.disabled = false; }
   };
-  openModal('Gửi note lên nhóm Lark', h('div', {},
+  const body = onlyPid
+    ? [h('p', { class: 'muted' }, `Chỉ gửi ảnh trang ${pageNo}, không kèm link note.`)]
+    : [h('h3', {}, 'Lời nhắn kèm theo'), text];
+  openModal(onlyPid ? `Gửi trang ${pageNo} vào nhóm Lark` : 'Gửi note vào nhóm Lark', h('div', {},
     h('h3', {}, 'Nhóm nhận'), h('div', { class: 'grps' }, grpBtns),
-    h('h3', {}, 'Lời nhắn kèm theo'), text, status,
+    ...body, status,
     h('div', { class: 'row end' }, sendBtn)));
 }
 

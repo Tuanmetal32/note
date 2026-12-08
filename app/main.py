@@ -32,6 +32,7 @@ from pydantic import BaseModel
 DATA = os.environ.get("DATA_DIR", "/data")
 DB = os.path.join(DATA, "note.db")
 IMG = os.path.join(DATA, "img")
+THUMBS = os.path.join(DATA, "thumbs")  # ảnh thu nhỏ trang cuối, cập nhật sau mỗi lần sửa
 ADMIN_CODE = os.environ.get("ADMIN_CODE", "").strip()
 SELF_DAYS = int(os.environ.get("SELF_DESTRUCT_DAYS", "7"))
 BASE = "/note"
@@ -114,6 +115,8 @@ def init_db():
         tcols = [r["name"] for r in c.execute("PRAGMA table_info(teams)").fetchall()]
         if "icon" not in tcols:
             c.execute("ALTER TABLE teams ADD COLUMN icon TEXT NOT NULL DEFAULT 'folder'")
+        if "lark_chat" not in tcols:
+            c.execute("ALTER TABLE teams ADD COLUMN lark_chat TEXT")
         c.commit()
 
 
@@ -253,10 +256,15 @@ def color_idx(c, note_id, uid):
     return used
 
 
+def thumb_path(note_id):
+    return os.path.join(THUMBS, f"{note_id}.jpg")
+
+
 def destroy_note(c, note_id):
     """Xoá vĩnh viễn note: ảnh được ghi đè số 0 trước khi xoá; CSDL được secure_delete."""
     for r in c.execute("SELECT path FROM images WHERE note_id=?", (note_id,)).fetchall():
         shred(os.path.join(IMG, r["path"]))
+    shred(thumb_path(note_id))
     c.execute("DELETE FROM notes WHERE id=?", (note_id,))  # cascade xoá trang, đối tượng, nhật ký
     c.commit()
 
@@ -385,9 +393,67 @@ def admin_teams(request: Request):
             raise HTTPException(403, "Chưa mở quản trị")
         rows = c.execute("""SELECT t.id, t.name, t.created, u.name AS owner,
             (SELECT COUNT(*) FROM team_members m WHERE m.team_id=t.id) AS members,
-            (SELECT COUNT(*) FROM notes n WHERE n.team_id=t.id) AS notes
+            (SELECT COUNT(*) FROM notes n WHERE n.team_id=t.id) AS notes, t.lark_chat
             FROM teams t JOIN users u ON u.id=t.owner_id ORDER BY t.created DESC""").fetchall()
     return {"teams": [dict(r, created_text=fmt_ts(r["created"])) for r in rows]}
+
+
+class AdminTeamIn(BaseModel):
+    name: str | None = None
+    lark_chat: str | None = None  # "" để bỏ ID chat
+
+
+class MergeIn(BaseModel):
+    into: int  # team đích: note và thành viên của team đang chọn chuyển sang đây
+
+
+@app.patch(f"{BASE}/api/admin/teams/{{team_id}}")
+def admin_patch_team(team_id: int, body: AdminTeamIn, request: Request):
+    with db() as c:
+        if not is_admin(request, c):
+            raise HTTPException(403, "Chưa mở quản trị")
+        t = c.execute("SELECT * FROM teams WHERE id=?", (team_id,)).fetchone()
+        if not t:
+            raise HTTPException(404, "Không có team này")
+        tname = t["name"]
+        if body.name is not None:
+            tname = body.name.strip()[:80]
+            if not tname:
+                raise HTTPException(400, "Nhập tên team")
+            c.execute("UPDATE teams SET name=? WHERE id=?", (tname, team_id))
+        if body.lark_chat is not None:
+            cid = body.lark_chat.strip()
+            if cid and not re.fullmatch(r"oc_[0-9a-zA-Z]{8,64}", cid):
+                raise HTTPException(400, "Mã nhóm Lark dạng oc_… không đúng")
+            if cid:  # thêm vào danh sách nhóm Lark để gửi note được
+                c.execute("INSERT OR REPLACE INTO lark_groups VALUES(?,?,?)", (cid, f"Team {tname}", now()))
+            c.execute("UPDATE teams SET lark_chat=? WHERE id=?", (cid or None, team_id))
+        c.commit()
+    return {"ok": True}
+
+
+@app.post(f"{BASE}/api/admin/teams/{{team_id}}/merge")
+def admin_merge_team(team_id: int, body: MergeIn, request: Request):
+    if body.into == team_id:
+        raise HTTPException(400, "Chọn team khác để gộp vào")
+    with db() as c:
+        if not is_admin(request, c):
+            raise HTTPException(403, "Chưa mở quản trị")
+        src = c.execute("SELECT * FROM teams WHERE id=?", (team_id,)).fetchone()
+        dst = c.execute("SELECT * FROM teams WHERE id=?", (body.into,)).fetchone()
+        if not src or not dst:
+            raise HTTPException(404, "Không có team này")
+        c.execute("UPDATE notes SET team_id=? WHERE team_id=?", (dst["id"], src["id"]))
+        c.execute("""INSERT OR IGNORE INTO team_members(team_id, user_id)
+            SELECT ?, user_id FROM team_members WHERE team_id=? AND user_id<>?""", (dst["id"], src["id"], dst["owner_id"]))
+        if src["owner_id"] != dst["owner_id"]:
+            c.execute("INSERT OR IGNORE INTO team_members(team_id, user_id) VALUES(?,?)", (dst["id"], src["owner_id"]))
+        c.execute("DELETE FROM team_members WHERE team_id=?", (src["id"],))
+        c.execute("DELETE FROM join_requests WHERE team_id=?", (src["id"],))
+        c.execute("DELETE FROM team_invites WHERE team_id=?", (src["id"],))
+        c.execute("DELETE FROM teams WHERE id=?", (src["id"],))
+        c.commit()
+    return {"ok": True}
 
 
 @app.delete(f"{BASE}/api/admin/teams/{{team_id}}")
@@ -545,7 +611,46 @@ def note_meta(c, n, uid=None, read_only=False):
             "self_destruct": bool(n["self_destruct"]), "days_left": days_left, "public": bool(n["public"]),
             "share_token": n["share_token"] if n["public"] else None, "rev": n["rev"],
             "read_only": read_only, "pages": [dict(p) for p in pages],
-            "edit_token": None if read_only or (uid is not None and uid < 0) else n["edit_token"]}
+            "edit_token": None if read_only or (uid is not None and uid < 0) else n["edit_token"],
+            "thumb": thumb_url(n, read_only)}
+
+
+def thumb_url(n, read_only):
+    if read_only or not os.path.exists(thumb_path(n["id"])):
+        return None
+    return f"{BASE}/api/notes/{n['id']}/thumb?v={int(os.path.getmtime(thumb_path(n['id'])))}"
+
+
+class ThumbIn(BaseModel):
+    image: str  # data URL JPEG
+
+
+@app.put(f"{BASE}/api/notes/{{note_id}}/thumb")
+def put_thumb(note_id: int, body: ThumbIn, request: Request):
+    prefix = "data:image/jpeg;base64,"
+    if not body.image.startswith(prefix) or len(body.image) > 400_000:
+        raise HTTPException(400, "Ảnh thu nhỏ không hợp lệ")
+    try:
+        raw = base64.b64decode(body.image[len(prefix):], validate=True)
+    except Exception:
+        raise HTTPException(400, "Ảnh thu nhỏ không hợp lệ")
+    with db() as c:
+        actor_for_note(request, c, note_id)
+    os.makedirs(THUMBS, exist_ok=True)
+    tmp = thumb_path(note_id) + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(raw)
+    os.replace(tmp, thumb_path(note_id))
+    return {"ok": True}
+
+
+@app.get(f"{BASE}/api/notes/{{note_id}}/thumb")
+def get_thumb(note_id: int, request: Request):
+    with db() as c:
+        actor_for_note(request, c, note_id)
+    if not os.path.exists(thumb_path(note_id)):
+        raise HTTPException(404)
+    return FileResponse(thumb_path(note_id), media_type="image/jpeg", headers={"Cache-Control": "private, no-cache"})
 
 
 def note_state(c, n, since=-1):
@@ -616,7 +721,9 @@ def get_note(note_id: int, request: Request, since: int = -1):
         if u and not ro:
             color_idx(c, note_id, u["id"])  # giữ màu của thành viên ổn định ngay từ lần mở đầu
             c.commit()
-        return {"note": note_meta(c, n, u and u["id"], ro), **note_state(c, n, since), "rev": n["rev"], "me": dict(u) if u else None}
+        tn = c.execute("SELECT name FROM teams WHERE id=?", (n["team_id"],)).fetchone()
+        return {"note": note_meta(c, n, u and u["id"], ro), "team_name": tn["name"] if tn else "",
+                **note_state(c, n, since), "rev": n["rev"], "me": dict(u) if u else None}
 
 
 class CommentIn(BaseModel):
@@ -833,6 +940,19 @@ def clean_obj(o):
             raise HTTPException(400, "Toạ độ sai")
     if kind == "txt":
         data["text"] = str(data.get("text", ""))[:5000]
+        cols = data.get("cols")
+        if cols is not None:  # màu từng đoạn chữ: [[đầu, cuối, "#rrggbb"], ...]
+            if not isinstance(cols, list) or len(cols) > 200:
+                raise HTTPException(400, "Màu chữ sai")
+            clean = []
+            for r in cols:
+                if (not isinstance(r, list) or len(r) != 3 or not all(isinstance(v, int) for v in r[:2])
+                        or not (isinstance(r[2], str) and re.fullmatch(r"#[0-9a-fA-F]{6}", r[2]))):
+                    raise HTTPException(400, "Màu chữ sai")
+                a, b = max(0, min(r[0], 5000)), max(0, min(r[1], 5000))
+                if b > a:
+                    clean.append([a, b, r[2]])
+            data["cols"] = clean
     if "fill" in data and not (isinstance(data["fill"], str) and re.fullmatch(r"#[0-9a-fA-F]{6}", data["fill"])):
         raise HTTPException(400, "Màu nền không hợp lệ")
     if kind in ("line", "arr"):
@@ -1187,7 +1307,7 @@ def lark_client():
 
 class LarkSend(BaseModel):
     chat_id: str
-    text: str
+    text: str = ""           # rỗng = chỉ gửi ảnh (không kèm link)
     images: list[str] = []   # data URL PNG của từng trang (client vẽ sẵn)
 
 
@@ -1216,7 +1336,8 @@ def send_to_lark(note_id: int, body: LarkSend, request: Request):
             raise HTTPException(502, f"Lark lỗi {r.code}: {r.msg}")
 
     import base64, json as _j
-    send("text", _j.dumps({"text": body.text[:2000]}, ensure_ascii=False))
+    if body.text.strip():
+        send("text", _j.dumps({"text": body.text[:2000]}, ensure_ascii=False))
     for i, durl in enumerate(body.images):
         m = re.match(r"^data:image/png;base64,(.+)$", durl, re.S)
         if not m:
@@ -1229,7 +1350,7 @@ def send_to_lark(note_id: int, body: LarkSend, request: Request):
             raise HTTPException(502, f"Lark lỗi tải ảnh trang {i + 1}: {r.code} {r.msg}")
         send("image", _j.dumps({"image_key": r.data.image_key}))
     with db() as c:
-        log(c, note_id, u["id"], f"{u['name']} gửi note lên Lark ({len(body.images)} trang)")
+        log(c, note_id, u["id"], f"{u['name']} gửi {'note' if body.text.strip() else 'ảnh trang'} lên Lark ({len(body.images)} trang)")
         c.commit()
     return {"ok": True, "title": title}
 
@@ -1255,6 +1376,15 @@ def index_root():
 @app.get(BASE)
 def index_redirect():
     return RedirectResponse(BASE + "/")
+
+
+@app.middleware("http")
+async def static_no_cache(request: Request, call_next):
+    """Tệp giao diện luôn kiểm tra lại với máy chủ, tránh trình duyệt dùng bản app.js cũ sau khi cập nhật."""
+    resp = await call_next(request)
+    if request.url.path.startswith(f"{BASE}/static/"):
+        resp.headers["Cache-Control"] = "no-cache"
+    return resp
 
 
 app.mount(f"{BASE}/static", StaticFiles(directory=STATIC), name="static")

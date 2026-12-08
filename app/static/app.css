@@ -132,6 +132,7 @@ input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent); }
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
   padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--line);
 }
+.nt-team { font-size: 14px; font-weight: 600; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40vw; }
 .ed-bar .back { margin: 0; white-space: nowrap; }
 .note-title { flex: 1; min-width: 160px; font-size: 16px; font-weight: 600; border: 0; background: transparent; padding: 4px 2px; }
 .note-title:focus { outline: none; border-bottom: 1px solid var(--accent); }
@@ -161,7 +162,15 @@ input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent); }
   flex: 1; display: flex; flex-direction: column; align-items: center; gap: 26px;
   padding: 26px 16px 80px; overflow: auto;
 }
-.pg { width: var(--pw); display: flex; flex-direction: column; gap: 6px; }
+.pg { width: var(--pw); display: flex; flex-direction: column; gap: 6px; position: relative; }
+.pg-send {
+  position: absolute; top: 10px; right: 10px; z-index: 2;
+  font: 600 12px/1 "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  padding: 6px 10px; border-radius: 8px; cursor: pointer;
+  background: rgba(255,255,255,.94); color: #222; border: 1px solid rgba(0,0,0,.14);
+  box-shadow: 0 1px 3px rgba(0,0,0,.12);
+}
+.pg-send:hover { background: #fff; }
 .pg-in {
   position: relative; width: 100%; aspect-ratio: 1000 / 707;
   container-type: inline-size; background: #fff; overflow: hidden;
@@ -392,3 +401,24 @@ input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent); }
 .cand.on { background: var(--accent-soft); }
 .cand input[type=checkbox] { flex: 0 0 16px; min-width: 0; width: 16px; margin: 0; }
 .cand-empty { margin: 6px 10px; font-size: 13px; }
+
+/* khoảng trống cuối note để trang cuối cũng cuộn lên ngang hàng danh sách trang */
+.work .pages { padding-top: 100px; padding-bottom: 100vh; }
+
+/* bảng màu cơ bản bên phải ô chọn màu */
+.swatches { display: inline-flex; gap: 4px; align-items: center; margin-left: 4px; }
+.sw { width: 20px; height: 20px; padding: 0; border-radius: 5px; border: 1px solid rgba(0,0,0,.18); cursor: pointer; }
+.sw:hover { transform: scale(1.12); }
+
+/* chữ đang chọn để đổi màu: giữ màu của từng đoạn, không bị trình duyệt đổi thành chữ trắng */
+.ob.txt::selection, .ob.txt ::selection { color: currentColor; background: rgba(51, 144, 255, .3); }
+
+/* ảnh thu nhỏ trang cuối, nằm bên phải tên note */
+.nthumb { display: block; width: 56px; height: 40px; object-fit: contain; border: 1px solid var(--line); border-radius: 3px; background: #fff; }
+.row-note .nthumb { position: absolute; right: 46px; top: 50%; transform: translateY(-50%); }
+
+/* danh sách thành viên: ẩn mặc định, bấm tiêu đề để hiện */
+.chips[hidden] { display: none; }
+.mem-toggle { cursor: pointer; user-select: none; }
+.mem-toggle::after { content: ' ▸'; }
+.mem-toggle.open::after { content: ' ▾'; }
