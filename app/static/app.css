@@ -91,6 +91,9 @@ input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent); }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
 .card.team { display: flex; flex-direction: column; gap: 6px; color: var(--ink); transition: transform .15s ease; }
 .card.team:hover { transform: translateY(-2px); }
+.card.team { cursor: grab; user-select: none; -webkit-user-select: none; -webkit-user-drag: none; }
+.card.team.dragging { opacity: .6; cursor: grabbing; transform: none; box-shadow: 0 6px 18px rgba(0,0,0,.15); }
+.hint-sort { font-size: 12px; margin-top: 10px; }
 .meta { color: var(--muted); font-size: 12.5px; }
 .team-head { display: flex; gap: 10px; align-items: center; margin-bottom: 14px; }
 .title-in { font-size: 20px; font-weight: 650; border: 0; border-bottom: 1px solid transparent; background: transparent; padding: 4px 0; flex: 1; min-width: 0; }
@@ -252,6 +255,10 @@ input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent); }
 .cmt-h strong { color: var(--ink); }
 .cmt-t { white-space: pre-wrap; line-height: 1.45; }
 .cmt-form { display: flex; flex-direction: column; gap: 8px; }
+.cmt-group { display: flex; flex-direction: column; gap: 8px; margin-bottom: 4px; }
+.cmt-gh { margin: 0; font-size: 12px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
+.cmt-pagel { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+.cmt-page { font: 14px/1.2 "Inter", system-ui, -apple-system, "Segoe UI", sans-serif; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: #fff; }
 .cmt-form .btn { align-self: flex-end; }
 .grps { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
 .grp { min-height: 38px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--line); background: #fff; cursor: pointer; }

@@ -96,6 +96,7 @@ CREATE INDEX IF NOT EXISTS cmt_note ON comments(note_id, id);
 CREATE TABLE IF NOT EXISTS share_links(token TEXT PRIMARY KEY, note_id INTEGER NOT NULL, guest_name TEXT NOT NULL,
   created REAL NOT NULL, FOREIGN KEY(note_id) REFERENCES notes(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS lark_groups(chat_id TEXT PRIMARY KEY, name TEXT NOT NULL, created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS team_order(user_id INTEGER NOT NULL, team_id INTEGER NOT NULL, pos INTEGER NOT NULL, PRIMARY KEY(user_id, team_id));
 """
 
 
@@ -112,6 +113,8 @@ def init_db():
         if "guest" not in ccols:
             c.execute("ALTER TABLE comments ADD COLUMN guest INTEGER NOT NULL DEFAULT 0")
             c.execute("ALTER TABLE comments ADD COLUMN guest_name TEXT")
+        if "page_id" not in ccols:  # bình luận gắn với trang (NULL = bình luận chung)
+            c.execute("ALTER TABLE comments ADD COLUMN page_id TEXT")
         tcols = [r["name"] for r in c.execute("PRAGMA table_info(teams)").fetchall()]
         if "icon" not in tcols:
             c.execute("ALTER TABLE teams ADD COLUMN icon TEXT NOT NULL DEFAULT 'folder'")
@@ -494,7 +497,32 @@ def list_teams(request: Request):
         u = need_user(request, c)
         rows = c.execute("""SELECT DISTINCT t.* FROM teams t LEFT JOIN team_members m ON m.team_id=t.id
             WHERE t.owner_id=? OR m.user_id=? ORDER BY t.created""", (u["id"], u["id"])).fetchall()
+        # thứ tự riêng của từng người (kéo thả trên trang chủ); team chưa xếp thì đứng sau, theo ngày tạo
+        pos = {r["team_id"]: r["pos"] for r in c.execute("SELECT team_id, pos FROM team_order WHERE user_id=?", (u["id"],)).fetchall()}
+        rows = sorted(rows, key=lambda t: (pos.get(t["id"], 1e18), t["created"]))
         return {"teams": [team_out(c, t, u["id"]) for t in rows], "me": dict(u)}
+
+
+class OrderIn(BaseModel):
+    ids: list[int]
+
+
+@app.put(f"{BASE}/api/teams/order")
+def set_team_order(body: OrderIn, request: Request):
+    with db() as c:
+        u = need_user(request, c)
+        mine = {r["id"] for r in c.execute("""SELECT DISTINCT t.id FROM teams t LEFT JOIN team_members m ON m.team_id=t.id
+            WHERE t.owner_id=? OR m.user_id=?""", (u["id"], u["id"])).fetchall()}
+        if len(body.ids) > 1000:
+            raise HTTPException(400, "Danh sách quá dài")
+        c.execute("DELETE FROM team_order WHERE user_id=?", (u["id"],))
+        seen = set()
+        for i, tid in enumerate(body.ids):
+            if tid in mine and tid not in seen:  # chỉ xếp các team mình đang ở trong
+                seen.add(tid)
+                c.execute("INSERT INTO team_order VALUES(?,?,?)", (u["id"], tid, i))
+        c.commit()
+        return {"ok": True}
 
 
 @app.post(f"{BASE}/api/teams")
@@ -721,14 +749,23 @@ def get_note(note_id: int, request: Request, since: int = -1):
         if u and not ro:
             color_idx(c, note_id, u["id"])  # giữ màu của thành viên ổn định ngay từ lần mở đầu
             c.commit()
-        tn = c.execute("SELECT name FROM teams WHERE id=?", (n["team_id"],)).fetchone()
+        tn = c.execute("SELECT name, lark_chat FROM teams WHERE id=?", (n["team_id"],)).fetchone()
         return {"note": note_meta(c, n, u and u["id"], ro), "team_name": tn["name"] if tn else "",
+                "team_lark_chat": tn["lark_chat"] if tn else None,
                 **note_state(c, n, since), "rev": n["rev"], "me": dict(u) if u else None}
 
 
 class CommentIn(BaseModel):
     text: str
     name: str | None = None  # chỉ dùng khi khách bình luận qua link công khai
+    page_id: str | None = None  # trang được bình luận
+
+
+def valid_page(c, note_id, pid):
+    """Trả về pid nếu là trang của note này, ngược lại None (bình luận chung)."""
+    if pid and c.execute("SELECT 1 FROM pages WHERE id=? AND note_id=?", (pid, note_id)).fetchone():
+        return pid
+    return None
 
 
 def resolve_share(c, token):
@@ -752,10 +789,10 @@ def get_shared(token: str):
 
 
 def comments_out(c, note_id):
-    rows = c.execute("""SELECT k.ts, k.text, k.guest, k.guest_name, u.name FROM comments k
+    rows = c.execute("""SELECT k.ts, k.text, k.guest, k.guest_name, k.page_id, u.name FROM comments k
         LEFT JOIN users u ON u.id=k.user_id WHERE k.note_id=? ORDER BY k.id""", (note_id,)).fetchall()
     return [{"time": fmt_ts(r["ts"]), "user": (r["guest_name"] or "Khách") if r["guest"] else r["name"],
-             "guest": bool(r["guest"]), "text": r["text"]} for r in rows]
+             "guest": bool(r["guest"]), "text": r["text"], "page_id": r["page_id"]} for r in rows]
 
 
 @app.get(f"{BASE}/api/share/{{token}}/comments")
@@ -779,8 +816,8 @@ def share_add_comment(token: str, body: CommentIn):
                            (n["id"], now() - 600)).fetchone()[0]
         if recent >= 40:
             raise HTTPException(429, "Quá nhiều bình luận từ khách, thử lại sau ít phút")
-        c.execute("INSERT INTO comments(note_id, user_id, ts, text, guest, guest_name) VALUES(?,?,?,?,1,?)",
-                  (n["id"], 0, now(), text, name))
+        c.execute("INSERT INTO comments(note_id, user_id, ts, text, guest, guest_name, page_id) VALUES(?,?,?,?,1,?,?)",
+                  (n["id"], 0, now(), text, name, valid_page(c, n["id"], body.page_id)))
         log(c, n["id"], None, f"Khách {name} bình luận")
         c.commit()
     return {"ok": True}
@@ -887,18 +924,35 @@ def note_log_list(note_id: int, request: Request, limit: int = 300):
 
 class PageIn(BaseModel):
     id: str
+    at: int | None = None       # vị trí chèn (0 = đầu); bỏ trống = thêm cuối
+    dup_of: str | None = None   # nhân bản nội dung của trang này
 
 
 @app.post(f"{BASE}/api/notes/{{note_id}}/pages")
 def add_page(note_id: int, body: PageIn, request: Request):
     with db() as c:
         n, u = actor_for_note(request, c, note_id)
-        pos = c.execute("SELECT COALESCE(MAX(pos),-1)+1 FROM pages WHERE note_id=?", (note_id,)).fetchone()[0]
+        cnt = c.execute("SELECT COUNT(*) FROM pages WHERE note_id=?", (note_id,)).fetchone()[0]
+        if body.at is None:
+            pos = c.execute("SELECT COALESCE(MAX(pos),-1)+1 FROM pages WHERE note_id=?", (note_id,)).fetchone()[0]
+        else:
+            pos = max(0, min(body.at, cnt))
+            c.execute("UPDATE pages SET pos=pos+1 WHERE note_id=? AND pos>=?", (note_id, pos))
         c.execute("INSERT INTO pages VALUES(?,?,?,?)", (body.id, note_id, pos, now()))
+        rev = n["rev"] + 1
+        if body.dup_of:
+            if not c.execute("SELECT 1 FROM pages WHERE id=? AND note_id=?", (body.dup_of, note_id)).fetchone():
+                raise HTTPException(404, "Không có trang này")
+            src = c.execute("SELECT author_id, kind, data FROM objects WHERE note_id=? AND page_id=? AND deleted=0",
+                            (note_id, body.dup_of)).fetchall()
+            for r in src:  # sao chép từng đối tượng sang trang mới, id mới
+                c.execute("INSERT INTO objects(id, note_id, page_id, author_id, kind, data, rev, deleted) VALUES(?,?,?,?,?,?,?,0)",
+                          (secrets.token_hex(8), note_id, body.id, r["author_id"], r["kind"], r["data"], rev))
         c.execute("UPDATE notes SET rev=rev+1, updated=? WHERE id=?", (now(), note_id))
-        log(c, note_id, u["id"], f"{u['name']} thêm trang {pos + 1}")
+        what = "nhân bản trang" if body.dup_of else "thêm trang"
+        log(c, note_id, u["id"], f"{u['name']} {what} {pos + 1}")
         c.commit()
-        return {"ok": True, "rev": n["rev"] + 1}
+        return {"ok": True, "rev": rev}
 
 
 @app.delete(f"{BASE}/api/notes/{{note_id}}/pages/{{page_id}}")
@@ -953,6 +1007,18 @@ def clean_obj(o):
                 if b > a:
                     clean.append([a, b, r[2]])
             data["cols"] = clean
+        bold = data.get("bold")
+        if bold is not None:  # đoạn chữ in đậm: [[đầu, cuối], ...]
+            if not isinstance(bold, list) or len(bold) > 200:
+                raise HTTPException(400, "In đậm sai")
+            cleanb = []
+            for r in bold:
+                if not isinstance(r, list) or len(r) != 2 or not all(isinstance(v, int) for v in r):
+                    raise HTTPException(400, "In đậm sai")
+                a, b = max(0, min(r[0], 5000)), max(0, min(r[1], 5000))
+                if b > a:
+                    cleanb.append([a, b])
+            data["bold"] = cleanb
     if "fill" in data and not (isinstance(data["fill"], str) and re.fullmatch(r"#[0-9a-fA-F]{6}", data["fill"])):
         raise HTTPException(400, "Màu nền không hợp lệ")
     if kind in ("line", "arr"):
@@ -1178,11 +1244,12 @@ def add_comment(note_id: int, body: CommentIn, request: Request):
         raise HTTPException(400, "Nhập nội dung bình luận")
     with db() as c:
         _n, u = actor_for_note(request, c, note_id)
-        if u.get("guest"):  # khách: hiện tên khách kèm nhãn Khách
-            c.execute("INSERT INTO comments(note_id, user_id, ts, text, guest, guest_name) VALUES(?,?,?,?,1,?)",
-                      (note_id, 0, now(), text, u["guest_name"]))
+        pid = valid_page(c, note_id, body.page_id)
+        if isinstance(u, dict) and u.get("guest"):  # khách: hiện tên khách kèm nhãn Khách
+            c.execute("INSERT INTO comments(note_id, user_id, ts, text, guest, guest_name, page_id) VALUES(?,?,?,?,1,?,?)",
+                      (note_id, 0, now(), text, u["guest_name"], pid))
         else:
-            c.execute("INSERT INTO comments(note_id, user_id, ts, text) VALUES(?,?,?,?)", (note_id, u["id"], now(), text))
+            c.execute("INSERT INTO comments(note_id, user_id, ts, text, page_id) VALUES(?,?,?,?,?)", (note_id, u["id"], now(), text, pid))
         log(c, note_id, u["id"], f"{u['name']} bình luận")
         c.commit()
     return {"ok": True}
@@ -1196,6 +1263,28 @@ class UserIn(BaseModel):
 
 class PwIn(BaseModel):
     password: str
+
+
+class ChangePwIn(BaseModel):
+    old: str
+    new: str
+
+
+@app.post(f"{BASE}/api/me/password")
+def change_my_password(body: ChangePwIn, request: Request):
+    with db() as c:
+        u = need_user(request, c)
+        row = c.execute("SELECT salt, pw FROM users WHERE id=?", (u["id"],)).fetchone()
+        if not hmac.compare_digest(hash_pw(body.old, row["salt"])[1], row["pw"]):
+            raise HTTPException(401, "Mật khẩu hiện tại không đúng")
+        if not body.new or len(body.new) > 200:
+            raise HTTPException(400, "Mật khẩu mới không hợp lệ")
+        salt, h = hash_pw(body.new)
+        c.execute("UPDATE users SET salt=?, pw=? WHERE id=?", (salt, h, u["id"]))
+        # đăng xuất các thiết bị khác, giữ phiên hiện tại
+        c.execute("DELETE FROM sessions WHERE user_id=? AND token<>?", (u["id"], request.cookies.get("note_sid") or ""))
+        c.commit()
+    return {"ok": True}
 
 
 @app.get(f"{BASE}/api/admin/users")
@@ -1268,8 +1357,14 @@ class GroupIn(BaseModel):
 @app.get(f"{BASE}/api/lark-groups")
 def list_groups(request: Request):
     with db() as c:
-        need_user(request, c)
-        return {"groups": [dict(r) for r in c.execute("SELECT chat_id, name FROM lark_groups ORDER BY name").fetchall()]}
+        if is_admin(request, c):  # quản trị xem tất cả nhóm
+            return {"groups": [dict(r) for r in c.execute("SELECT chat_id, name FROM lark_groups ORDER BY name").fetchall()]}
+        u = need_user(request, c)
+        # thành viên chỉ thấy nhóm Lark gắn với team mà mình đang ở trong
+        rows = c.execute("""SELECT DISTINCT g.chat_id, g.name FROM lark_groups g JOIN teams t ON t.lark_chat=g.chat_id
+            WHERE t.owner_id=? OR t.id IN (SELECT team_id FROM team_members WHERE user_id=?) ORDER BY g.name""",
+            (u["id"], u["id"])).fetchall()
+        return {"groups": [dict(r) for r in rows]}
 
 
 @app.post(f"{BASE}/api/admin/lark-groups")
@@ -1320,8 +1415,10 @@ def send_to_lark(note_id: int, body: LarkSend, request: Request):
         _n, _u, ro = note_for_view(request, c, note_id)
         if ro:
             raise HTTPException(403, "Chỉ thành viên được gửi note lên Lark")
-        if not c.execute("SELECT 1 FROM lark_groups WHERE chat_id=?", (body.chat_id,)).fetchone():
-            raise HTTPException(400, "Nhóm này chưa được thêm vào danh sách nhóm Lark")
+        # chỉ gửi vào nhóm Lark đã gắn ID cho chính team của note này
+        t = c.execute("SELECT t.lark_chat FROM notes n JOIN teams t ON t.id=n.team_id WHERE n.id=?", (note_id,)).fetchone()
+        if not t or not t["lark_chat"] or t["lark_chat"] != body.chat_id:
+            raise HTTPException(400, "Team của note này chưa gắn nhóm Lark này")
         title = c.execute("SELECT title FROM notes WHERE id=?", (note_id,)).fetchone()["title"]
     if len(body.images) > 30:
         raise HTTPException(400, "Tối đa 30 trang mỗi lần gửi")
